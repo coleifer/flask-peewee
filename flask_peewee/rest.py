@@ -497,18 +497,24 @@ class RestResource(object):
         """
         return data
 
+    def _prepare(self, obj, data):
+        # nested resources first, so prepare_data sees them finished. A null
+        # foreign key is not embedded, so it is not a dict and is skipped.
+        for name, resource in self._resources.items():
+            if isinstance(data.get(name), dict):
+                data[name] = resource._prepare(getattr(obj, name), data[name])
+        return self.prepare_data(obj, data)
+
+    def _serialize(self, serializer, obj):
+        data = serializer.serialize_object(obj, self._fields, self._exclude)
+        return self._prepare(obj, data)
+
     def serialize_object(self, obj):
-        s = self.get_serializer()
-        return self.prepare_data(
-            obj, s.serialize_object(obj, self._fields, self._exclude)
-        )
+        return self._serialize(self.get_serializer(), obj)
 
     def serialize_query(self, query):
         s = self.get_serializer()
-        return [
-            self.prepare_data(obj, s.serialize_object(obj, self._fields, self._exclude)) \
-                for obj in query
-        ]
+        return [self._serialize(s, obj) for obj in query]
 
     def get_readonly_fields(self):
         # the primary key is always read-only: it is addressed via the URL,

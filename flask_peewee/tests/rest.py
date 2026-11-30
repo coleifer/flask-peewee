@@ -632,6 +632,52 @@ class RestApiResourceTestCase(RestApiTestCase):
         # plus one joined SELECT), not ~1 + 6*2 from lazy per-row loading.
         self.assertLessEqual(count['n'], 3)
 
+    def test_prepare_data_nested(self):
+        # each resource's prepare_data runs on the object it embeds, innermost
+        # first, so B sees the tag A added.
+        class A(RestResource):
+            def prepare_data(self, obj, data):
+                data['tag'] = 'a:%s' % obj.a_field
+                return data
+
+        class B(RestResource):
+            include_resources = {'a': A}
+
+            def prepare_data(self, obj, data):
+                data['tag'] = 'b:%s' % data['a']['tag']
+                return data
+
+        class C(RestResource):
+            include_resources = {'b': B}
+
+        class E(RestResource):
+            def prepare_data(self, obj, data):
+                data['tag'] = 'e:%s' % obj.e_field
+                return data
+
+        class F(RestResource):
+            include_resources = {'e': E}
+
+        self.create_test_models()
+        auth = Authentication()
+
+        c = C(api, CModel, auth)
+        self.assertEqual(c.serialize_object(self.c1), {
+            'id': self.c1.id,
+            'c_field': 'c1',
+            'b': {'id': self.b1.id, 'b_field': 'b1', 'tag': 'b:a:a1',
+                  'a': {'id': self.a1.id, 'a_field': 'a1', 'tag': 'a:a1'}},
+        })
+
+        # a null foreign key embeds nothing, so there is nothing to prepare.
+        f = F(api, FModel, auth)
+        query = FModel.select().order_by(FModel.id)
+        self.assertEqual(f.serialize_query(query), [
+            {'id': self.f1.id, 'f_field': 'f1',
+             'e': {'id': self.e1.id, 'e_field': 'e1', 'tag': 'e:e1'}},
+            {'id': self.f2.id, 'f_field': 'f2', 'e': None},
+        ])
+
     def test_nested_writes_disabled(self):
         # GResource sets nested_writes=False: a nested related dict is ignored
         # (never created), though the FK can still be set by scalar id.

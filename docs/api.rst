@@ -1190,6 +1190,9 @@ RESTful Resources and their subclasses
         data returned by this method is passed to ``json.dumps`` as is, so it
         must be JSON-serializable.
 
+        A resource embedded through ``include_resources`` has its
+        ``prepare_data`` called on the embedded object, before the parent's.
+
         :param obj: the object being serialized
         :param data: the dictionary representation of a model returned by the ``Serializer``
         :rtype: a dictionary of data to hand off

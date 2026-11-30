@@ -270,8 +270,9 @@ object instead, point ``include_resources`` at the resource that should render i
     api.register(User, UserResource)
     api.register(Message, MessageResource)
 
-Now each message embeds its author, serialized through ``UserResource`` (so the
-password and email are still excluded):
+Now each message embeds its author, serialized through ``UserResource``. The
+password and email are still excluded, and a ``prepare_data`` defined on
+``UserResource`` is applied to the embedded user:
 
 .. code-block:: javascript
 
