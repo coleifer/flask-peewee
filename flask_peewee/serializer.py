@@ -1,5 +1,6 @@
 import base64
 import datetime
+import decimal
 import uuid
 
 from peewee import Model
@@ -25,6 +26,10 @@ class Serializer(object):
             return value.strftime(self.time_format)
         elif isinstance(value, datetime.timedelta):
             return value.total_seconds()
+        elif isinstance(value, decimal.Decimal):
+            # a string keeps the precision a JSON float would lose. 'f' avoids
+            # the exponent notation str() gives small values ('1E-7').
+            return format(value, 'f')
         elif isinstance(value, Model):
             return value._pk
         elif isinstance(value, uuid.UUID):

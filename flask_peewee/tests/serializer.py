@@ -1,4 +1,5 @@
 import datetime
+import decimal
 
 from flask_peewee.serializer import Deserializer
 from flask_peewee.serializer import Serializer
@@ -58,6 +59,13 @@ class SerializerTestCase(FlaskPeeweeTestCase):
         self.assertEqual(cleaned['times'], [dt.isoformat(), dt.isoformat()])
         self.assertEqual(cleaned['nested'], [{'when': dt.isoformat()}])
         self.assertEqual(cleaned['scalar'], dt.isoformat())
+
+    def test_decimal(self):
+        cleaned = self.s.clean_data({
+            'price': decimal.Decimal('9.99'),
+            'tiny': decimal.Decimal('0.0000001'),
+        })
+        self.assertEqual(cleaned, {'price': '9.99', 'tiny': '0.0000001'})
 
     def test_deserializer(self):
         users = self.create_users()
