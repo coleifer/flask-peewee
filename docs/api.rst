@@ -1048,6 +1048,13 @@ RESTful Resources and their subclasses
 
         When set, caps the page size a client may request with ``limit``.
 
+    .. py:attribute:: paginate_count
+        :value: True
+
+        Set to ``False`` to skip the ``COUNT()`` query on huge tables. The
+        ``next`` link is then found by fetching one extra row, and
+        ``page_count`` and ``object_count`` are ``null``.
+
     .. py:attribute:: fields
         :value: None
 
@@ -1616,8 +1623,8 @@ Utilities
 
     A wrapper around a query (or model class) that handles pagination. Pass
     ``use_count=False`` to skip counting. :py:meth:`~PaginatedQuery.get_list`
-    then fetches one extra row and sets :py:attr:`~PaginatedQuery.has_next`
-    instead.
+    then fetches one extra row, which answers
+    :py:attr:`~PaginatedQuery.has_next`.
 
     .. py:attribute:: page_var
         :value: 'page'
@@ -1626,8 +1633,7 @@ Utilities
 
     .. py:attribute:: has_next
 
-        Whether rows remain beyond the current page. Set by
-        :py:meth:`~PaginatedQuery.get_list` when ``use_count=False``
+        Whether rows remain beyond the current page
 
     .. py:attribute:: max_page
         :value: 1000000

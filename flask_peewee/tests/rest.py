@@ -956,6 +956,32 @@ class RestApiBasicTestCase(RestApiTestCase):
         self.assertEqual(len(resp_json['objects']), len(notes))
         self.assertEqual(resp_json['meta']['page_count'], 1)
 
+    def test_pagination_count_free(self):
+        users, notes = self.get_users_and_notes()
+        resource = api._registry[Note]
+        resource.paginate_count = False
+        self.addCleanup(delattr, resource, 'paginate_count')
+
+        # 30 notes at 10 a page: the last page is exactly full, so only the
+        # extra row tells it apart from the page before.
+        pages = []
+        url = '/api/note/?ordering=id&limit=10'
+        with self.capture_sql() as queries:
+            while url:
+                pages.append(self.response_json(self.app.get(url)))
+                url = pages[-1]['meta']['next']
+
+        self.assertEqual([q for q in queries if 'COUNT(' in q.upper()], [])
+        self.assertEqual(len(pages), 3)
+        for i, resp_json in enumerate(pages):
+            meta = resp_json['meta']
+            self.assertEqual(meta['page'], i + 1)
+            self.assertIsNone(meta['page_count'])
+            self.assertIsNone(meta['object_count'])
+            self.assertEqual('page=%d' % i in meta['previous'], i > 0)
+            self.assertEqual(len(resp_json['objects']), 10)
+            self.assertAPINotes(resp_json, notes[i * 10:(i + 1) * 10])
+
     def test_filtering(self):
         users, notes = self.get_users_and_notes()
 

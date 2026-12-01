@@ -898,3 +898,9 @@ of results are available, along with the total number of pages:
       "page_count": 5,
       "previous": "/api/message/?limit=1&page=1"
     }
+
+Those totals come from a ``COUNT(*)``, which on a huge table can cost more than
+the page itself. Set ``paginate_count = False`` on the resource to skip it. The
+"next" link is then found by fetching one row past the page, and ``page_count``
+and ``object_count`` are ``null``. A resource with ``paginate_by = None`` still
+counts when no ``limit`` is given, to size its single page.

@@ -1,3 +1,5 @@
+import contextlib
+import logging
 import unittest
 
 from flask_peewee import utils
@@ -48,6 +50,25 @@ class FlaskPeeweeTestCase(unittest.TestCase):
         self.flask_app._template_context = {}
 
         self.app = test_app.app.test_client()
+
+    @contextlib.contextmanager
+    def capture_sql(self):
+        # yields a list that collects every statement peewee logs in the block.
+        queries = []
+
+        class Handler(logging.Handler):
+            def emit(self, record):
+                queries.append(record.getMessage())
+
+        logger = logging.getLogger('peewee')
+        level, handler = logger.level, Handler()
+        logger.setLevel(logging.DEBUG)
+        logger.addHandler(handler)
+        try:
+            yield queries
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(level)
 
     def create_user(self, username, password, **kwargs):
         user = User(username=username, email=kwargs.pop('email', ''), **kwargs)

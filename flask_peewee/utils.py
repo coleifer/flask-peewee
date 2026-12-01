@@ -83,9 +83,16 @@ class PaginatedQuery(object):
             # limit() overrides paginate()'s limit but keeps its offset, so
             # the extra row determines has_next without a COUNT().
             rows = list(query.limit(self.paginate_by + 1))
-            self.has_next = len(rows) > self.paginate_by
+            self._has_next = len(rows) > self.paginate_by
             self._get_list = rows[:self.paginate_by]
         return self._get_list
+
+    @property
+    def has_next(self):
+        if self.use_count:
+            return self.get_page() < self.get_pages()
+        self.get_list()
+        return self._has_next
 
     def get_page_range(self, window=3):
         # a windowed list of page numbers around the current page, with None

@@ -155,6 +155,22 @@ class UtilsTestCase(FlaskPeeweeTestCase):
         self.assertEqual(rows, [extra])
         self.assertFalse(has_next)
 
+    def test_paginated_query_has_next(self):
+        # has_next answers with or without a count, and before get_list().
+        user = self.create_user('u', 'u')
+        for i in range(21):
+            Note.create(user=user, message='n%02d' % i)
+
+        def has_next(page, use_count):
+            with flask_app.test_request_context('/?page=%d' % page):
+                pq = PaginatedQuery(Note.select().order_by(Note.id), 20,
+                                    use_count=use_count)
+                return pq.has_next
+
+        for use_count in (True, False):
+            self.assertTrue(has_next(1, use_count))
+            self.assertFalse(has_next(2, use_count))
+
     def test_paginated_query_page_clamped(self):
         # a page past the end is clamped to the last page. isdigit() accepts
         # any number of digits, and a huge page overflows the OFFSET.

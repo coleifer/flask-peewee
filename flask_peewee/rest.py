@@ -258,6 +258,9 @@ class RestResource(object):
     # lets clients ask for pages larger than paginate_by (up to the cap) --
     # paginate_by alone is only the default, never a maximum.
     max_paginate_by = None
+    # when False, list responses skip the COUNT(). page_count and object_count
+    # are then null, and "next" is found by fetching one row past the page.
+    paginate_count = True
     value_transforms = {'False': False, 'false': False,
                         'True': True, 'true': True,
                         'None': None, 'none': None}
@@ -685,15 +688,16 @@ class RestResource(object):
         if current_page > 1:
             request_arguments[var] = current_page - 1
             previous = url_for(self.get_url_name('api_list'), **request_arguments)
-        if current_page < paginated_query.get_pages():
+        if paginated_query.has_next:
             request_arguments[var] = current_page + 1
             next = url_for(self.get_url_name('api_list'), **request_arguments)
 
+        counted = paginated_query.use_count
         return {
             'model': self.get_api_name(),
             'page': current_page,
-            'page_count': paginated_query.get_pages(),
-            'object_count': paginated_query.get_count(),
+            'page_count': paginated_query.get_pages() if counted else None,
+            'object_count': paginated_query.get_count() if counted else None,
             'previous': previous,
             'next': next,
         }
@@ -718,9 +722,11 @@ class RestResource(object):
         if not paginate_by:
             # pagination disabled and no limit requested: put everything on a
             # single page so the response still uses the {meta, objects}
-            # envelope rather than a bare list.
+            # envelope rather than a bare list. Sizing that page takes a
+            # count whatever paginate_count says.
             paginate_by = filtered_query.count() or 1
-        pq = PaginatedQuery(filtered_query, paginate_by)
+        pq = PaginatedQuery(filtered_query, paginate_by,
+                            use_count=self.paginate_count)
         meta_data = self.get_request_metadata(pq)
 
         query_dict = self.serialize_query(pq.get_list())
