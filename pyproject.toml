@@ -9,7 +9,7 @@ description = "flask admin, api, auth, forms and more with peewee"
 requires-python = ">=3.8"
 dependencies = [
     "flask",
-    "peewee>=3.0.0",
+    "peewee>=4.2.0",
     "wtforms",
     "wtf-peewee",
 ]
