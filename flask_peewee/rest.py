@@ -300,8 +300,12 @@ class RestResource(object):
     # densely linked fk graph cannot explode it.
     max_filter_depth = 3
 
-    # mapping of field name to resource class
+    # mapping of field name to resource class. A foreign key embeds the
+    # related object. A backref embeds a list of the related objects.
     include_resources = None
+
+    # max number of objects in each embedded backref list. None for no limit.
+    include_limit = 20
 
     # whether related objects may be created/updated through a nested {...} in
     # this resource's payload. When False, a nested object is ignored (the FK
@@ -337,12 +341,20 @@ class RestResource(object):
         self._filter_exclude = list(self.filter_exclude or [])
 
         self._resources = {}
+        self._backrefs = {}
 
         # recurse into nested resources
         if self.include_resources:
             for field_name, resource in self.include_resources.items():
-                field_obj = self.model._meta.fields[field_name]
-                resource_obj = resource(self.api, field_obj.rel_model, self.authentication, self.allowed_methods)
+                # the name is either a foreign key field or a backref. Both
+                # have a rel_model attribute.
+                field_obj = self.model._meta.fields.get(field_name)
+                rel = field_obj or getattr(self.model, field_name)
+                resource_obj = resource(self.api, rel.rel_model, self.authentication, self.allowed_methods)
+                if field_obj is None:
+                    # backrefs are read-only and cannot be filtered on.
+                    self._backrefs[field_name] = resource_obj
+                    continue
                 self._resources[field_name] = resource_obj
                 # graft the child's path-keyed maps in under this field name,
                 # so its root () becomes (field_name,) here.
@@ -358,6 +370,11 @@ class RestResource(object):
                                                 for ff in resource_obj._filter_fields])
                 self._filter_exclude.extend(['%s__%s' % (field_name, ff)
                                              for ff in resource_obj._filter_exclude])
+
+        # True if this resource embeds a backref, or includes a foreign key
+        # resource that does.
+        self._has_lists = bool(self._backrefs) or any(
+            r._has_lists for r in self._resources.values())
 
         self._field_tree = make_field_tree(
             self.model, self._filter_fields, self._filter_exclude,
@@ -500,17 +517,29 @@ class RestResource(object):
         """
         return data
 
-    def _prepare(self, obj, data):
-        # nested resources first, so prepare_data sees them finished. A null
-        # foreign key is not embedded, so it is not a dict and is skipped.
+    def _prepare(self, serializer, obj, data):
+        # call prepare_data on nested objects before calling it on the parent.
+        # A null foreign key is serialized as None and is skipped.
         for name, resource in self._resources.items():
             if isinstance(data.get(name), dict):
-                data[name] = resource._prepare(getattr(obj, name), data[name])
+                data[name] = resource._prepare(
+                    serializer,
+                    getattr(obj, name),
+                    data[name])
+
+        for name, resource in self._backrefs.items():
+            rows = getattr(obj, name)
+            if not isinstance(rows, list):
+                self._load_lists(obj)
+                rows = getattr(obj, name)
+
+            data[name] = [resource._serialize(serializer, row) for row in rows]
+
         return self.prepare_data(obj, data)
 
     def _serialize(self, serializer, obj):
         data = serializer.serialize_object(obj, self._fields, self._exclude)
-        return self._prepare(obj, data)
+        return self._prepare(serializer, obj, data)
 
     def serialize_object(self, obj):
         return self._serialize(self.get_serializer(), obj)
@@ -524,6 +553,8 @@ class RestResource(object):
         # never rewritten from the request body.
         readonly = set(self.readonly_fields or ())
         readonly.add(self.pk.name)
+        # backrefs are read-only.
+        readonly.update(self._backrefs)
         return readonly
 
     def scrub_readonly_fields(self, data):
@@ -742,10 +773,53 @@ class RestResource(object):
         # from lazily following each foreign key). Each related model is LEFT
         # OUTER joined -- nullable FKs stay None -- and aliased, so the same
         # model may be nested more than once (e.g. from_user / to_user).
-        return self._join_related(query, self.model, self)
+        query = self._join_related(query, self.model, self)
+        # joining a backref would return the parent row once per child, so
+        # backrefs are loaded with one additional query each.
+        if self._has_lists:
+            query = query.with_related(*self._loads())
+        return query
+
+    def _loads(self, lists_only=False):
+        # returns a Load() for each relation that needs its own query.
+        # Backrefs always do, and use the child resource's get_query().
+        # Foreign keys are normally joined (see _join_related), but a foreign
+        # key resource that embeds backrefs needs its own query too.
+        plan = [(name, resource, resource.get_query(), self.include_limit)
+                for name, resource in self._backrefs.items()]
+
+        if not lists_only:
+            plan += [(name, resource, resource.model.select(), None)
+                     for name, resource in self._resources.items()
+                     if resource._has_lists]
+
+        # MATERIALIZE filters on the ids of the parent rows we already have,
+        # rather than repeating the parent query as a subquery.
+        loads = []
+        for name, resource, query, cap in plan:
+            query = resource._join_related(query, resource.model, resource)
+            load = Load(
+                getattr(self.model, name),
+                query,
+                PREFETCH_TYPE.MATERIALIZE,
+                cap)
+            loads.append(load.then(*resource._loads()))
+
+        return loads
+
+    def _load_lists(self, obj):
+        # with_related runs off a query, so re-select in order to populate the
+        # relation via `with_related()`.
+        query = self.model.select().where(self.pk == obj._pk)
+        rows = list(query.with_related(*self._loads(lists_only=True)))
+        for name in self._backrefs:
+            setattr(obj, name, getattr(rows[0], name) if rows else [])
 
     def _join_related(self, query, src, resource):
         for field_name, child in resource._resources.items():
+            if child._has_lists:
+                # embeds backrefs, so _loads() fetches it instead.
+                continue
             dest = child.model.alias()
             fk = resource.model._meta.fields[field_name]
             on = getattr(src, field_name) == getattr(dest, fk.rel_field.name)

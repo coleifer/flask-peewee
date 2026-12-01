@@ -1316,6 +1316,223 @@ class RestApiBasicTestCase(RestApiTestCase):
         self.assertEqual(out2['dst'], self.normal.id)
 
 
+class ReplyList(RestResource):
+    exclude = ('message',)
+
+class MessageList(RestResource):
+    exclude = ('user', 'pub_date')
+    include_resources = {'reply_set': ReplyList}
+    include_limit = 1
+
+    def get_query(self):
+        # newest first, excluding messages whose content is 'hidden'.
+        return (Message.select()
+                .where(Message.content != 'hidden')
+                .order_by(Message.id.desc()))
+
+    def prepare_data(self, obj, data):
+        data['shout'] = obj.content.upper()
+        return data
+
+class UserLists(RestResource):
+    fields = ('id', 'username')
+    include_resources = {'message_set': MessageList}
+    include_limit = 2
+
+class Authored(RestResource):
+    # includes a foreign key resource (UserLists) that embeds backrefs.
+    fields = ('id', 'user')
+    include_resources = {'user': UserLists}
+
+
+class RestApiBackrefTestCase(RestApiTestCase):
+    def setUp(self):
+        super(RestApiBackrefTestCase, self).setUp()
+        self.resource = UserLists(api, User, Authentication())
+        self.u1, self.u2, self.u3 = [
+            self.create_user(name, name) for name in ('u1', 'u2', 'u3')]
+
+    def call(self, handler, url, method='GET', data=None, args=()):
+        # call a resource method inside a request context. These resources
+        # are not registered with the api, so they cannot be requested by url.
+        ctx = self.flask_app.test_request_context(
+            url, method=method, data=json.dumps(data))
+        with ctx:
+            return self.response_json(handler(*args))
+
+    def message(self, user, content):
+        # create a message with two replies. Returns the dict MessageList
+        # serializes it to, which has only the first reply (include_limit=1).
+        m = Message.create(user=user, content=content)
+        r, _ = [Reply.create(message=m, body='%s-%d' % (content, i))
+                for i in range(2)]
+        return {'id': m.id, 'content': content, 'shout': content.upper(),
+                'reply_set': [{'id': r.id, 'body': r.body}]}
+
+    def test_list(self):
+        self.message(self.u1, 'a')
+        self.message(self.u1, 'hidden')
+        c = self.message(self.u1, 'c')
+        d = self.message(self.u1, 'd')
+        self.message(self.u3, 'e')
+
+        # u1 has three visible messages and include_limit is 2, so the two
+        # newest are embedded. u2 has no messages.
+        expected = [
+            {'id': self.u1.id, 'username': 'u1', 'message_set': [d, c]},
+            {'id': self.u2.id, 'username': 'u2', 'message_set': []},
+        ]
+        url = '/api/user/?ordering=id&limit=2'
+        with self.capture_sql() as queries:
+            resp_json = self.call(self.resource.object_list, url)
+
+        self.assertEqual(resp_json['objects'], expected)
+        # embedding the messages does not change the number of users.
+        self.assertEqual(resp_json['meta']['object_count'], 3)
+        self.assertIn('page=2', resp_json['meta']['next'])
+        # queries: count, users, messages, replies.
+        self.assertEqual(len(queries), 4)
+
+        self.resource.paginate_count = False
+        resp_json = self.call(self.resource.object_list, url)
+        self.assertEqual(resp_json['objects'], expected)
+        self.assertIn('page=2', resp_json['meta']['next'])
+
+    def test_single_object(self):
+        # serializing a single object loads its backrefs.
+        a = self.message(self.u1, 'a')
+        self.assertEqual(self.resource.serialize_object(self.u1), {
+            'id': self.u1.id, 'username': 'u1', 'message_set': [a]})
+        self.assertEqual(self.resource.serialize_object(self.u2), {
+            'id': self.u2.id, 'username': 'u2', 'message_set': []})
+
+        # also when the object is embedded through a foreign key.
+        note = Note.create(user=self.u1, message='n')
+        resource = Authored(api, Note, Authentication())
+        self.assertEqual(resource.serialize_object(note), {
+            'id': note.id,
+            'user': {'id': self.u1.id, 'username': 'u1', 'message_set': [a]},
+        })
+
+    def test_writes_ignore_lists(self):
+        class Strict(UserLists):
+            reject_unknown_fields = True
+
+        resource = Strict(api, User, Authentication())
+        a = self.message(self.u1, 'a')
+        payload = {'username': 'edited', 'message_set': [{'content': 'x'}]}
+
+        resp_json = self.call(resource.edit, '/api/user/%s/' % self.u1.id,
+                              'PUT', payload, (self.u1,))
+        self.assertEqual(resp_json, {
+            'id': self.u1.id, 'username': 'edited', 'message_set': [a]})
+
+        payload.update(password='p', email='')
+        resp_json = self.call(resource.create, '/api/user/', 'POST', payload)
+        self.assertEqual(resp_json['message_set'], [])
+        self.assertEqual(Message.select().count(), 1)
+
+    def test_child_foreign_key(self):
+        # the embedded resource (LinkList) includes a foreign key. It is joined
+        # in the query that loads the links, not fetched once per link.
+        class Brief(RestResource):
+            fields = ('id', 'username')
+
+        class LinkList(RestResource):
+            exclude = ('src',)
+            include_resources = {'dst': Brief}
+
+        class Linked(RestResource):
+            fields = ('id', 'username')
+            include_resources = {'links_out': LinkList}
+
+        l1 = Link.create(src=self.u1, dst=self.u2, label='l1')
+        l2 = Link.create(src=self.u1, label='l2')
+        Link.create(src=self.u2, dst=self.u1, label='l3')
+
+        resource = Linked(api, User, Authentication())
+        with self.capture_sql() as queries:
+            resp_json = self.call(resource.object_list,
+                                  '/api/user/?ordering=id&limit=1')
+
+        self.assertEqual(resp_json['objects'], [{
+            'id': self.u1.id,
+            'username': 'u1',
+            'links_out': [
+                {'id': l1.id, 'label': 'l1',
+                 'dst': {'id': self.u2.id, 'username': 'u2'}},
+                {'id': l2.id, 'label': 'l2', 'dst': None},
+            ],
+        }])
+        # queries: count, users, links.
+        self.assertEqual(len(queries), 3)
+
+    def test_lists_under_foreign_key(self):
+        # Authored includes a foreign key (user) whose resource embeds
+        # backrefs. The users are loaded with one query, not one per note.
+        a = self.message(self.u1, 'a')
+        n1, n2 = [Note.create(user=self.u1, message=m) for m in ('n1', 'n2')]
+        n3 = Note.create(user=self.u2, message='n3')
+        u1 = {'id': self.u1.id, 'username': 'u1', 'message_set': [a]}
+        u2 = {'id': self.u2.id, 'username': 'u2', 'message_set': []}
+
+        resource = Authored(api, Note, Authentication())
+        with self.capture_sql() as queries:
+            resp_json = self.call(resource.object_list, '/api/note/?ordering=id')
+
+        self.assertEqual(resp_json['objects'], [
+            {'id': n1.id, 'user': u1},
+            {'id': n2.id, 'user': u1},
+            {'id': n3.id, 'user': u2},
+        ])
+        # queries: count, notes, users, messages, replies.
+        self.assertEqual(len(queries), 5)
+
+        # same as above, but the foreign key resource is itself inside a
+        # backref (links_out -> dst -> message_set).
+        class LinkList(RestResource):
+            fields = ('label', 'dst')
+            include_resources = {'dst': UserLists}
+
+        class Linked(RestResource):
+            fields = ('username',)
+            include_resources = {'links_out': LinkList}
+
+        for user in (self.u2, self.u3):
+            Link.create(src=user, dst=self.u1, label='to-u1')
+        Link.create(src=self.u3, label='nowhere')
+
+        resource = Linked(api, User, Authentication())
+        with self.capture_sql() as queries:
+            resp_json = self.call(resource.object_list, '/api/user/?ordering=id')
+
+        self.assertEqual(resp_json['objects'], [
+            {'username': 'u1', 'links_out': []},
+            {'username': 'u2', 'links_out': [{'label': 'to-u1', 'dst': u1}]},
+            {'username': 'u3', 'links_out': [{'label': 'to-u1', 'dst': u1},
+                                             {'label': 'nowhere', 'dst': None}]},
+        ])
+        # queries: count, users, links, dst users, messages, replies.
+        self.assertEqual(len(queries), 6)
+
+    def test_backref_on_field_fk(self):
+        # Tagged.tag is a foreign key to Tag.name rather than Tag.id.
+        class TagLists(RestResource):
+            include_resources = {'tagged_set': RestResource}
+
+        Tag.create(name='filler')
+        zed = Tag.create(name='zed')
+        tagged = Tagged.create(tag=zed)
+
+        resource = TagLists(api, Tag, Authentication())
+        expected = {'id': zed.id, 'name': 'zed',
+                    'tagged_set': [{'id': tagged.id, 'tag': 'zed'}]}
+        self.assertEqual(resource.serialize_object(zed), expected)
+
+        resp_json = self.call(resource.object_list, '/api/tag/?name=zed')
+        self.assertEqual(resp_json['objects'], [expected])
+
+
 class RestApiErrorsTestCase(RestApiTestCase):
     def assertJSONError(self, resp, status, message):
         self.assertEqual(resp.status_code, status)

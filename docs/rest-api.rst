@@ -305,6 +305,59 @@ In a list response the whole nested tree is loaded in a single query, one
 ``JOIN`` per included foreign key, so embedding related objects does not incur
 the N+1 queries you would get from following each row's relations lazily.
 
+Related lists
+^^^^^^^^^^^^^
+
+``include_resources`` also accepts the name of a backref. The related objects
+are then embedded as a list:
+
+.. code-block:: python
+
+    class MessageResource(RestResource):
+        exclude = ('user',)
+
+        def get_query(self):
+            return Message.select().order_by(Message.pub_date.desc())
+
+    class UserResource(RestResource):
+        exclude = ('password', 'email',)
+        include_resources = {'message_set': MessageResource}
+        include_limit = 5
+
+.. code-block:: javascript
+
+    {
+      "username": "admin",
+      "admin": true,
+      "active": true,
+      "join_date": "2026-09-16T18:34:49",
+      "message_set": [
+        {
+          "content": "flask and peewee, together at last!",
+          "pub_date": "2026-09-16T18:36:15",
+          "id": 1
+        }
+      ],
+      "id": 1
+    }
+
+Each embedded list is limited to ``include_limit`` objects (the default is 20,
+and ``None`` means no limit). The embedded resource's ``get_query()`` controls
+which objects are included and how they are ordered, so the example above
+embeds each user's five newest messages. To retrieve all of a user's messages,
+query the message resource instead: ``/api/message/?user=1``.
+
+Backrefs are read-only. They are ignored when present in a ``POST`` or ``PUT``,
+and they cannot be used for filtering.
+
+The embedded resource can use ``include_resources`` as well.
+
+Backrefs are loaded with peewee's ``with_related()``, which runs one additional
+query per backref regardless of how many objects are on the page. This requires
+peewee 4.1.1 or newer, and ``include_limit`` requires a database with window
+functions. It's recommended to set ``max_paginate_by`` to prevent clients from
+requesting very large pages.
+
 Nested writes
 ^^^^^^^^^^^^^
 

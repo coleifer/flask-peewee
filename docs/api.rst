@@ -1115,7 +1115,9 @@ RESTful Resources and their subclasses
     .. py:attribute:: include_resources
 
         A mapping of field name to resource class for handling of foreign-keys.
-        When provided, foreign keys will be "nested".
+        When provided, foreign keys will be "nested". The name of a backref
+        may also be used, which embeds a read-only list of the related
+        objects.
 
         .. code-block:: python
 
@@ -1148,6 +1150,12 @@ RESTful Resources and their subclasses
                 "id": 2
               }
             }
+
+    .. py:attribute:: include_limit
+        :value: 20
+
+        The maximum number of objects in each backref list embedded by
+        ``include_resources``. ``None`` means no limit.
 
     .. py:attribute:: nested_writes
         :value: True
